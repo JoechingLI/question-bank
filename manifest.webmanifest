@@ -1,0 +1,25 @@
+{
+ "name": "笔试刷题",
+ "short_name": "笔试刷题",
+ "description": "铁路笔试综合题库 · 填空题 / 单选题 / 简答题 1750 题",
+ "start_url": "./index.html",
+ "scope": "./",
+ "display": "standalone",
+ "orientation": "portrait",
+ "background_color": "#f2f4f8",
+ "theme_color": "#1d6ae5",
+ "lang": "zh-CN",
+ "icons": [
+  {
+   "src": "icon-180.png",
+   "sizes": "180x180",
+   "type": "image/png"
+  },
+  {
+   "src": "icon-512.png",
+   "sizes": "512x512",
+   "type": "image/png",
+   "purpose": "any maskable"
+  }
+ ]
+}
