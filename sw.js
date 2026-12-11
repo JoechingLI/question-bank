@@ -1,5 +1,5 @@
 /* 笔试刷题 · 离线缓存 */
-const CACHE = "tiku-cache-v1";
+const CACHE = "tiku-cache-v2";
 const SHELL = new URL("./index.html", self.location).href;
 
 self.addEventListener("install", function () {
