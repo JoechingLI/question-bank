@@ -295,8 +295,27 @@ main::-webkit-scrollbar{display:none}
         <div class="hr" style="margin:0 0 12px"></div>
         <button class="btn line block" id="btn-reset" style="color:var(--bad)">清空全部练习记录</button>
         <div class="small muted" style="margin-top:12px;line-height:1.7">
-          题库 1750 题全部打包在页面内，答题记录只保存在本机浏览器、不上传。iPhone 请用 Safari 打开后点「分享 → 添加到主屏幕」，即可全屏使用。
+          题库 1749 题全部打包在页面内，断网也能刷。记录默认只存本机；开启下方「多设备同步」后，进度才会存进你自己的 GitHub 私有 Gist。iPhone 请用 Safari 打开后点「分享 → 添加到主屏幕」，即可全屏使用。
         </div>
+      </div>
+            <div class="sec-title" style="margin-top:20px"><h3>多设备同步</h3><span class="small" id="sync-badge">未开启</span></div>
+      <div class="card">
+        <div class="small muted" style="line-height:1.7;margin-bottom:12px">
+          开启后手机和电脑共用一份进度，打开页面自动接上。只需填一次，本机记住。
+        </div>
+        <input class="fillinput" id="sync-token" style="margin-top:0" placeholder="GitHub 令牌（ghp_ 开头）" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <input class="fillinput" id="sync-code" style="margin-top:8px" placeholder="同步码：两台设备填同一个，例如 AK2026" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <div class="actrow">
+          <button class="btn line" id="sync-save">保存设置</button>
+          <button class="btn pri" id="sync-now">立即同步</button>
+        </div>
+        <div class="hr"></div>
+        <div class="row">
+          <button class="btn line" id="sync-export" style="flex:1">导出进度</button>
+          <button class="btn line" id="sync-import" style="flex:1">导入进度</button>
+        </div>
+        <input type="file" id="sync-file" accept=".json,application/json" style="display:none">
+        <div class="small muted" id="sync-stat" style="margin-top:12px;line-height:1.6">未配置同步</div>
       </div>
       <div class="hintbar hidden" id="ios-hint" style="margin-top:16px;align-items:flex-start">
         <span style="font-size:16px">📱</span>
@@ -876,6 +895,237 @@ main::-webkit-scrollbar{display:none}
   initOffline();
 })();
 
+</script>
+
+<script>
+/* ---------- 多设备同步（GitHub 私有 Gist 作为云端） ---------- */
+(function () {
+  var K = "tiku_app_v1", C = "tiku_sync_v1", FILE = "progress.json";
+  var CFG = {};
+  try { CFG = JSON.parse(localStorage.getItem(C) || "{}") || {}; } catch (e) { CFG = {}; }
+  var gistId = CFG.gistId || "";
+  var busy = false;
+
+  function $s(id) { return document.getElementById(id); }
+  function setStat(t, isErr) {
+    var el = $s("sync-stat"); if (!el) return;
+    el.textContent = t;
+    el.style.color = isErr ? "var(--bad)" : "var(--muted, var(--sub))";
+  }
+  function setBadge(on) {
+    var b = $s("sync-badge"); if (!b) return;
+    b.textContent = on ? "已开启" : "未开启";
+    b.style.color = on ? "var(--ok)" : "var(--sub)";
+  }
+  function saveCfg() { try { localStorage.setItem(C, JSON.stringify(CFG)); } catch (e) {} }
+  function local() { try { return JSON.parse(localStorage.getItem(K) || "null"); } catch (e) { return null; } }
+  function writeLocal(d) { try { localStorage.setItem(K, JSON.stringify(d)); } catch (e) {} }
+
+  function api(path, opt) {
+    opt = opt || {};
+    opt.headers = Object.assign({
+      "Accept": "application/vnd.github+json",
+      "Authorization": "token " + CFG.token,
+      "Content-Type": "application/json"
+    }, opt.headers || {});
+    return fetch("https://api.github.com" + path, opt).then(function (r) {
+      return r.text().then(function (t) {
+        var j = {};
+        try { j = JSON.parse(t) || {}; } catch (e) { j = {}; }
+        if (!r.ok) throw new Error(j.message || ("HTTP " + r.status));
+        return j;
+      });
+    });
+  }
+
+  function findGist() {
+    if (gistId) return api("/gists/" + gistId).catch(function () { gistId = ""; return null; });
+    return api("/gists?per_page=100").then(function (list) {
+      var hit = (list || []).filter(function (g) { return g.description === "tiku-sync:" + CFG.code; })[0];
+      if (hit) { gistId = hit.id; CFG.gistId = hit.id; saveCfg(); }
+      return hit || null;
+    });
+  }
+
+  /* 合并两份进度：取并集与较大计数 */
+  function merge(a, b) {
+    if (!a) return b; if (!b) return a;
+    var out = JSON.parse(JSON.stringify(a));
+    out.rec = out.rec || {}; out.days = out.days || {}; out.fav = out.fav || [];
+    out.pos = out.pos || { fill: 0, single: 0, short: 0 };
+
+    Object.keys(b.rec || {}).forEach(function (id) {
+      var x = out.rec[id], y = b.rec[id];
+      if (!x) { out.rec[id] = { ok: y.ok || 0, bad: y.bad || 0, last: y.last || 0 }; return; }
+      var xs = (x.ok || 0) + (x.bad || 0), ys = (y.ok || 0) + (y.bad || 0);
+      out.rec[id] = {
+        ok: Math.max(x.ok || 0, y.ok || 0),
+        bad: Math.max(x.bad || 0, y.bad || 0),
+        last: ys > xs ? (y.last || 0) : (x.last || 0)
+      };
+    });
+    Object.keys(b.days || {}).forEach(function (d) {
+      var x = out.days[d] || { n: 0, ok: 0 }, y = b.days[d] || { n: 0, ok: 0 };
+      out.days[d] = { n: Math.max(x.n || 0, y.n || 0), ok: Math.max(x.ok || 0, y.ok || 0) };
+    });
+    var fav = {};
+    out.fav.concat(b.fav || []).forEach(function (i) { fav[i] = 1; });
+    out.fav = Object.keys(fav).map(Number);
+    ["fill", "single", "short"].forEach(function (t) {
+      out.pos[t] = Math.max((a.pos && a.pos[t]) || 0, (b.pos && b.pos[t]) || 0);
+    });
+    if (b.ui && out.ui) { out.ui.autoNext = a.ui && a.ui.autoNext !== undefined ? a.ui.autoNext : b.ui.autoNext; }
+    out.updated = Math.max(a.updated || 0, b.updated || 0);
+    return out;
+  }
+
+  function payload(data) {
+    var d = JSON.parse(JSON.stringify(data || {}));
+    d.updated = Date.now();
+    return JSON.stringify({ v: 1, app: "tiku", updated: d.updated, data: d });
+  }
+
+  function upload() {
+    var data = local() || {};
+    var body = payload(data);
+    return findGist().then(function () {
+      if (gistId) {
+        var files = {}; files[FILE] = { content: body };
+        return api("/gists/" + gistId, { method: "PATCH", body: JSON.stringify({ files: files }) });
+      }
+      var f = {}; f[FILE] = { content: body };
+      return api("/gists", { method: "POST", body: JSON.stringify({ description: "tiku-sync:" + CFG.code, public: false, files: f }) })
+        .then(function (g) { gistId = g.id; CFG.gistId = g.id; saveCfg(); return g; });
+    });
+  }
+
+  function download() {
+    return findGist().then(function (g) {
+      if (!g || !gistId) return null;
+      return api("/gists/" + gistId);
+    }).then(function (g) {
+      if (!g) return null;
+      var content = g.files && g.files[FILE] && g.files[FILE].content;
+      if (!content) return null;
+      if (g.files[FILE].truncated && g.files[FILE].raw_url) {
+        return fetch(g.files[FILE].raw_url).then(function (r) { return r.text(); });
+      }
+      return content;
+    }).then(function (txt) {
+      if (!txt) return null;
+      var o = JSON.parse(txt);
+      return o && o.data ? o.data : o;
+    });
+  }
+
+  function syncNow(auto) {
+    if (busy) return;
+    if (!CFG.token || !CFG.code) { if (!auto) setStat("请先填写令牌和同步码", true); return; }
+    busy = true;
+    if (!auto) setStat("同步中…");
+    var before = JSON.stringify(local());
+    download().then(function (remote) {
+      var merged = merge(local(), remote || {});
+      writeLocal(merged);
+      return upload().then(function () {
+        var changed = JSON.stringify(merged) !== before;
+        var t = new Date();
+        var stamp = ("0" + t.getHours()).slice(-2) + ":" + ("0" + t.getMinutes()).slice(-2);
+        setStat("已同步 · " + stamp + (changed ? " · 已合并新进度" : ""), false);
+        setBadge(true);
+        busy = false;
+        if (changed) {
+          var n = 0;
+          try { n = Number(sessionStorage.getItem("tiku_sync_reload") || 0); } catch (e) { n = 0; }
+          if (n < 2) {
+            try { sessionStorage.setItem("tiku_sync_reload", n + 1); } catch (e) { }
+            setTimeout(function () { location.reload(); }, 600);
+          }
+        }
+      });
+    }).catch(function (e) {
+      busy = false;
+      setStat("同步失败：" + e.message + (String(e.message).indexOf("Bad credentials") >= 0 ? "（令牌无效或已过期）" : ""), true);
+    });
+  }
+
+  function refreshUI() {
+    if ($s("sync-token")) $s("sync-token").value = CFG.token || "";
+    if ($s("sync-code")) $s("sync-code").value = CFG.code || "";
+    if (CFG.token && CFG.code) {
+      setBadge(true);
+      setStat("已开启同步 · 同步码 " + CFG.code);
+    } else {
+      setBadge(false);
+      setStat("未配置同步。填好令牌与同步码后，手机和电脑会共用同一份进度。");
+    }
+  }
+
+  function bind() {
+    var bSave = $s("sync-save"), bNow = $s("sync-now"), bExp = $s("sync-export"), bImp = $s("sync-import"), fIn = $s("sync-file");
+    if (!bSave) return;
+
+    bSave.addEventListener("click", function () {
+      var tk = ($s("sync-token").value || "").trim();
+      var cd = ($s("sync-code").value || "").trim();
+      if (!tk || !cd) { setStat("令牌和同步码都要填", true); return; }
+      CFG.token = tk; CFG.code = cd; CFG.gistId = "";
+      saveCfg(); setBadge(true); setStat("设置已保存，正在同步…");
+      syncNow(false);
+    });
+
+    bNow.addEventListener("click", function () {
+      if (!CFG.token || !CFG.code) { setStat("先保存令牌和同步码", true); return; }
+      syncNow(false);
+    });
+
+    bExp.addEventListener("click", function () {
+      var data = JSON.stringify({ v: 1, app: "tiku", updated: Date.now(), data: local() || {} }, null, 1);
+      var d = new Date();
+      var name = "刷题进度-" + d.getFullYear() + ("0" + (d.getMonth() + 1)).slice(-2) + ("0" + d.getDate()).slice(-2) + ".json";
+      var blob = new Blob([data], { type: "application/json" });
+      if (window.navigator.msSaveOrOpenBlob) { window.navigator.msSaveOrOpenBlob(blob, name); return; }
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(blob); a.download = name;
+      document.body.appendChild(a); a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+      setStat("已导出进度文件，可在另一台设备点「导入进度」");
+    });
+
+    bImp.addEventListener("click", function () { fIn.click(); });
+    fIn.addEventListener("change", function () {
+      var f = fIn.files && fIn.files[0];
+      if (!f) return;
+      var rd = new FileReader();
+      rd.onload = function () {
+        try {
+          var o = JSON.parse(rd.result);
+          var inc = o && o.data ? o.data : o;
+          var merged = merge(local(), inc);
+          writeLocal(merged);
+          setStat("导入成功，正在刷新…");
+          setTimeout(function () { location.reload(); }, 500);
+        } catch (e) { setStat("导入失败：文件格式不对", true); }
+      };
+      rd.readAsText(f);
+      fIn.value = "";
+    });
+  }
+
+  function boot() {
+    bind();
+    refreshUI();
+    if (CFG.token && CFG.code) {
+      setTimeout(function () { syncNow(true); }, 1200);
+      setInterval(function () {
+        if (document.visibilityState === "visible" && !busy) syncNow(true);
+      }, 120000);
+    }
+  }
+
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
+  else boot();
+})();
 </script>
 </body>
 </html>
